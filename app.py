@@ -22,7 +22,7 @@ NIFTY500_URL = "https://www.niftyindices.com/IndexConstituent/ind_nifty500list.c
 TIMEFRAMES = {
     "Daily": {"unit": "days", "interval": "1", "history_days": 420, "return_bars": 20},
     "Weekly": {"unit": "weeks", "interval": "1", "history_days": 2200, "return_bars": 20},
-    "4-Hour": {"unit": "hours", "interval": "4", "history_days": 420, "return_bars": 20},
+    "4-Hour": {"unit": "hours", "interval": "4", "history_days": 30, "return_bars": 20},
 }
 
 def auth_headers(token):
@@ -75,8 +75,11 @@ def fetch_candles(instrument_key, token, timeframe):
     frame = pd.DataFrame(candles, columns=["Timestamp", "Open", "High", "Low", "Close", "Volume", "OI"])
     frame["Close"] = pd.to_numeric(frame["Close"], errors="coerce")
     frame = frame.dropna(subset=["Close"]).reset_index(drop=True)
-    if len(frame) < 200:
-        return None, f"Only {len(frame)} candles; at least 200 needed for EMA200/RSI"
+    # Intraday/hour-based historical data has a shorter permitted date range.
+    # Daily and weekly scans retain the 200-bar requirement for EMA200.
+    minimum_bars = 21 if timeframe == "4-Hour" else 200
+    if len(frame) < minimum_bars:
+        return None, f"Only {len(frame)} candles; at least {minimum_bars} needed for this timeframe"
     return frame, None
 
 def rsi(series, period=14):
@@ -110,19 +113,20 @@ def technical_snapshot(frame, return_bars):
     latest_ema20 = float(ema20.iloc[-1])
     latest_ema50 = float(ema50.iloc[-1])
     latest_ema55 = float(ema55.iloc[-1])
-    latest_ema200 = float(ema200.iloc[-1])
+    # Only display EMA200 when 200 candles are actually available.
+    latest_ema200 = float(ema200.iloc[-1]) if len(close) >= 200 else None
     latest_rsi = float(rsi14.iloc[-1]) if pd.notna(rsi14.iloc[-1]) else 50.0
 
-    # Fresh bullish crossovers on the latest completed candle only.
+    # Fresh bullish crosses; require enough history for the slower EMA.
     ema10_21_cross = (
-        "Bullish Cross" if len(close) >= 2
-        and ema10.iloc[-2] <= ema21.iloc[-2]
-        and ema10.iloc[-1] > ema21.iloc[-1] else "—"
+        "Insufficient data" if len(close) < 22 else
+        ("Bullish Cross" if ema10.iloc[-2] <= ema21.iloc[-2]
+         and ema10.iloc[-1] > ema21.iloc[-1] else "—")
     )
     ema21_55_cross = (
-        "Bullish Cross" if len(close) >= 2
-        and ema21.iloc[-2] <= ema55.iloc[-2]
-        and ema21.iloc[-1] > ema55.iloc[-1] else "—"
+        "Insufficient data" if len(close) < 56 else
+        ("Bullish Cross" if ema21.iloc[-2] <= ema55.iloc[-2]
+         and ema21.iloc[-1] > ema55.iloc[-1] else "—")
     )
 
     trend = "Bullish" if last > latest_ema20 > latest_ema50 else ("Bearish" if last < latest_ema20 < latest_ema50 else "Mixed")
@@ -141,7 +145,10 @@ def technical_snapshot(frame, return_bars):
         "EMA 200": latest_ema200,
         "Price vs EMA 20": "Above" if last > latest_ema20 else "Below",
         "Price vs EMA 50": "Above" if last > latest_ema50 else "Below",
-        "Price vs EMA 200": "Above" if last > latest_ema200 else "Below",
+        "Price vs EMA 200": (
+            "Above" if latest_ema200 is not None and last > latest_ema200 else
+            "Below" if latest_ema200 is not None else "Insufficient data"
+        ),
         "EMA 10/21 Crossover": ema10_21_cross,
         "EMA 21/55 Crossover": ema21_55_cross,
         "Trend": trend,
@@ -199,6 +206,7 @@ def show_timeframe_panel(label, payload):
     st.caption(
         "Return is measured over the latest 20 completed candles for this timeframe. "
         "Relative strength = stock return minus Nifty 50 return. Technical Score uses EMA20, EMA50, RSI(14), and return. "
+        "The 4-Hour scan uses a 30-day intraday window; EMA200 and the EMA21/55 crossover show Insufficient data until enough candles exist. "
         "Combined Score weights technical strength 60% and relative strength 40%."
     )
     search = st.text_input(f"Search stock or sector — {label}", key=f"search_{label}")
